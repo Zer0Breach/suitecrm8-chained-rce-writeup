@@ -1,70 +1,56 @@
-# 中文说明 — SuiteCRM 8.10.2 组合攻击链
+# SuiteCRM 8.10.2：从 GraphQL 权限问题到未认证 RCE
 
-## 这条链是什么
+测试环境：SuiteCRM 8.10.2 官方 Docker Lab，核心代码未修改。
 
-从普通低权账号开始，最后走到一个不带 Cookie 的 HTTP 请求就能以 `www-data` 执行系统命令。
-四步：GraphQL 打 `employees` 带出 `is_admin`、新管理员过首登向导打开 Module Loader、
-装一个用 `Symfony\Component\Process` 的包绕过扫描、包里挂 `auth => false` 的 entryPoint。
+我检查 SuiteCRM 8.10.2 的 GraphQL 保存逻辑时，发现 `employees` 和 `users` 两条路径不太一样。用低权账号创建 Employee，可以把 `is_admin = 1` 一起写进去；对 `users` 做类似请求则会返回 “Not authorized”。后面我又发现 Module Loader 的包扫描会拦 `shell_exec`，但不会拦 SuiteCRM 自带的 `Symfony\Component\Process`。包安装后再注册一个 `auth => false` 的 entryPoint，不带 Cookie 请求它，就能拿到以 `www-data` 执行命令的结果。
 
-每一步单独看都不算新闻，串起来才有意思。
+## 复现过程
 
-## 四步展开
+1. **通过 GraphQL 创建 Employee。** `saveRecord` 走 `employees` 模块时接受 `is_admin = 1`。相同思路用于 `users` 会被拒绝。看起来 8.10.2 对 User 创建路径做了加固，但 Employee 路径没有跟上。
 
-| 步 | 环节 | 根因 | 前提 | 结果 |
-|----|------|------|------|------|
-| 1 | GraphQL `saveRecord` → `employees` | `Employee` 新建路径没同步 8.10.2 对 `User` 的加固 | 任意有效低权会话 | `users` 表多一行 `is_admin=1` |
-| 2 | Legacy `SaveUserWizard` | 首次登录向导对新管理员可直接走完 | 第 1 步 | Module Loader 等管理面打开 |
-| 3 | Module Loader / `ModuleScanner` | 黑名单没覆盖 `Symfony\Component\Process`（vendor 自带） | 第 2 步，或任意管理员 | 扫描干净的包被装进去并 commit |
-| 4 | 包内 `entryPoint` 声明 `auth => false` | entryPoint 注册表直接信任包里的 `auth` 标志 | 第 3 步 | 无 Cookie 请求即执行系统命令 |
+2. **完成首次登录向导。** 新账号需要通过 `SaveUserWizard`，之后 Administration 和 Module Loader 才能访问。
 
-另外有个变体：同一个包还可以导出一个给 Schedulers 调用的函数。低权用户能建 Active 调度任务的话，
-cron 会以 `www-data` 跑那个函数。这个变体不需要 `auth => false`，但同样要求包已经装好。
+3. **安装使用 Symfony Process 的包。** `ModuleScanner` 会扫描包里的代码。实验室里，用 `Process` 的包扫描结果是 0 个问题；把调用换成 `shell_exec` 就会被标记。Process 类已经在 SuiteCRM 的 vendor 目录中。
 
-## 跑通了什么，没跑通什么
+4. **请求包的 entryPoint。** 包声明 `auth => false`，安装完成后，不带会话 Cookie 的请求仍会返回命令输出。
 
-Lab 上确认过的：
+仓库里还有一个调度器变体：包导出一个供 Schedulers 调用的函数，然后创建 Active job 触发它。这个方式不靠未认证 entryPoint，但包还是得先装好，而且需要能创建调度任务。
 
-- `employees` 走 GraphQL create，DB 里确实是 `is_admin = 1`。同样的调用打到 `users` 会返回
-  "Not authorized"。差异只在 `Employee` 这条路径上。
-- 用 `Process` 的包 `scanPackage` 出来是 0 issues。同样位置换成 `shell_exec` 立刻被拦。
-- 安装 commit 之后，`auth => false` 的 entryPoint 不带任何 Cookie 就能拿到命令回显。
+## 在 Lab 里确认过的结果
 
-没跑通的：
+- 通过 `employees` 创建后，数据库记录的 `is_admin` 是 1；对 `users` 的相应请求会被拒绝。
+- 使用 Process 的包通过扫描；在相同位置使用 `shell_exec` 会被拦截。
+- 安装完成后，不带 Cookie 请求 entryPoint 能拿到命令回显。
 
-- 没有不需要前提的版本。第 3 步始终要有管理员去装东西，或者本来就有个恶意包躺在那里
-  （供应链或内部人）。两样都没有，链停在第二步。
-- 第 1 步给的是管理员**账号**，不是管理员**会话**。GraphQL 创建时不让设密码，我也没找到远程
-  接管这个账号的办法。Lab 里那个密码是我从数据库侧写进去的，只有低权 Web 会话的攻击者做不到
-  这一步。所以第 1 步的实际结果是「系统里多了一个受攻击者影响的管理员账号」，不是「攻击者已经
-  是管理员了」。
+以上是在 SuiteCRM 8.10.2 Docker Lab 上确认的结果，没有在其他版本或生产部署上验证。
 
-`scripts/step-1-privesc.sh` 末尾那步设密在脚本里注释成了 lab-only，是为了让演示能继续往下走。
+## 这条链的边界
 
-## 怎么跑
+创建出管理员标记的账号，不等于拿到了管理员会话。GraphQL 创建时不允许设置密码，我也没有找到远程接管这个账号的办法。为了让 Lab 演示能继续，`scripts/step-1-privesc.sh` 会从数据库侧写入密码；这段是 lab-only，低权 Web 会话本身做不到。
 
-需要 SuiteCRM 8.10.2 的 Docker Lab 起着（默认 `http://localhost:8104`），本机有
-`docker` / `curl` / `python3` / `zip`。
+此外，安装包这一步仍需要管理员操作，或先有其他途径把恶意包放进系统。缺少这类条件，链条会在 RCE 之前停下来。这次复现说明这些问题组合后会产生什么结果，不代表单凭一个低权账号就能远程完成整条攻击链。
 
-```bash
+## 运行
+
+先启动 SuiteCRM 8.10.2 Docker Lab。脚本默认使用 `http://localhost:8104`，宿主机需要 `docker`、`curl`、`python3` 和 `zip`。
+
+```sh
 git clone https://github.com/Zer0Breach/suitecrm8-chained-rce-writeup.git
 cd suitecrm8-chained-rce-writeup
 chmod +x scripts/*.sh
 
-./scripts/demo-all-chains.sh        # 一次跑完
+./scripts/demo-all-chains.sh
 ```
 
-也可以一步步来：
+也可以逐步运行：
 
-```bash
-./scripts/step-1-privesc.sh         # 低权 → is_admin，打印新账号口令
-./scripts/step-2-install.sh         # 管理员 Module Loader 装包
-./scripts/step-3-unauth-trigger.sh  # 无 Cookie 请求，看命令回显
-./scripts/chain-a-scheduler.sh      # 调度器变体，需模块已装
+```sh
+./scripts/step-1-privesc.sh         # 创建管理员标记账号；设密码部分仅供 Lab 演示
+./scripts/step-2-install.sh         # 通过 Module Loader 安装包
+./scripts/step-3-unauth-trigger.sh  # 不带 Cookie 请求 entryPoint
+./scripts/chain-a-scheduler.sh      # 调度器变体，需要先安装模块
 ```
 
-配置都在 `scripts/lib.sh` 里走环境变量：`SUITECRM_BASE`、`SUITECRM_CONTAINER`、
-`MARIA_CONTAINER`、`DB_NAME`/`DB_USER`/`DB_PASS`、`LOW_USER`/`LOW_PASS`。
+配置项在 `scripts/lib.sh`，可通过环境变量覆盖：`SUITECRM_BASE`、`SUITECRM_CONTAINER`、`MARIA_CONTAINER`、`DB_NAME`/`DB_USER`/`DB_PASS`、`LOW_USER`/`LOW_PASS`、`NEW_USER`/`NEW_PASS` 和 `PAYLOAD_DIR`。
 
-## 许可
-
-MIT，见 [`LICENSE`](LICENSE)。只在自己有或拿到书面授权的系统上跑。
+只在自己拥有或获得书面授权的系统上测试。
