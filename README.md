@@ -3,21 +3,26 @@
 **Author:** Zer0Breach
 **Tested:** SuiteCRM **8.10.2** (official Docker lab, unmodified core)
 **Status:** Coordinated disclosure in progress — **no public CVE yet, no vendor patch yet.**
-**Purpose:** Narrative write-up of a **composite** attack path. **Defensive / audit reading only.**
+**Purpose:** Lab reproduction of a **composite** attack path, with scripts.
 
 ---
 
 ## Read this first (scope and honesty note)
 
 This document describes **how several independently-reported weaknesses combine** into a
-high-impact path. It is deliberately published **without working exploit code**:
+high-impact path. It ships a **self-contained lab harness** so the chain can be reproduced
+and verified:
 
-- No payload module, no upload/install automation, no one-command chain script.
-- Root causes are described at the level needed to **understand and remediate** them.
-- Reproduction scripts were run in a local lab and are **withheld until the vendor ships a fix**
-  (see [Disclosure timeline](#disclosure-timeline)).
+- `scripts/` — the individual steps plus a full-chain driver
+- `payloads/` — the lab module used to demonstrate the scanner gap
 
-If you need the lab harness for a verified remediation test, contact the author privately.
+Everything here is scoped to a **local Docker lab**. The scripts assume you already run the
+SuiteCRM 8.10.2 image and have container/DB access on that host — which is exactly the
+privilege level a real remote attacker does **not** have. See
+[What is *actually* proven](#what-is-actually-proven-and-what-is-not) before quoting any of it
+as an attack capability.
+
+Do not run this against anything you do not own.
 
 ## Why this write-up exists
 
@@ -79,14 +84,51 @@ This is the part most chain write-ups get wrong, so it is stated explicitly:
 Anyone repeating this chain in a report should keep that distinction; overstating it is how
 chain write-ups lose credibility.
 
+`scripts/step-1-privesc.sh` ends with a comment marking the DB-side password helper as
+**lab-only** — it is there to keep the demo moving, not to model an attacker step.
+
+## Lab usage
+
+Requires the SuiteCRM **8.10.2** Docker lab reachable at `$SUITECRM_BASE`
+(default `http://localhost:8104`), plus `docker`, `curl`, `python3` and `zip` on the host.
+
+```bash
+git clone https://github.com/Zer0Breach/suitecrm8-chained-rce-writeup.git
+cd suitecrm8-chained-rce-writeup
+chmod +x scripts/*.sh
+
+# everything, in order
+./scripts/demo-all-chains.sh
+
+# or step by step
+./scripts/step-1-privesc.sh        # low-priv -> is_admin (prints new credentials)
+./scripts/step-2-install.sh        # admin Module Loader commit
+./scripts/step-3-unauth-trigger.sh # no-cookie request -> command output
+./scripts/chain-a-scheduler.sh     # low-priv scheduler variant (module must be installed)
+```
+
+All settings are environment variables, overridable in `scripts/lib.sh`:
+
+| Variable | Default |
+|----------|---------|
+| `SUITECRM_BASE` | `http://localhost:8104` |
+| `SUITECRM_CONTAINER` | `suitecrm8-suitecrm-1` |
+| `MARIA_CONTAINER` | `suitecrm8-mariadb-1` |
+| `DB_NAME` / `DB_USER` / `DB_PASS` | `suitecrm` / `suitecrm` / lab default |
+| `LOW_USER` / `LOW_PASS` | `auditor8` / lab default |
+| `NEW_USER` / `NEW_PASS` | generated per run |
+| `PAYLOAD_DIR` | `payloads/cvelabmod_rce_unauth` |
+
+These are the defaults of the **lab compose file**, not production credentials. Set your own
+via environment if your lab differs.
+
 ## Disclosure timeline
 
 | Date | Event |
 |------|-------|
 | 2026-12-08 | Individual root causes reported to the CNA (VulnCheck); tracking IDs held privately |
-| 2026-12-10 | This narrative published **without exploit code**, to give defenders the mental model |
+| 2026-12-10 | This write-up published, including the lab harness in `scripts/` and `payloads/` |
 | *pending* | Vendor fix / CVE assignment |
-| *after fix* | Lab reproduction scripts released in this repository |
 
 The CNA tracking identifiers are intentionally **not** published here, to avoid attribution
 mismatches between the report and this repository.
@@ -111,7 +153,7 @@ Prioritized for operators on 8.10.x:
 ## Legal
 
 Use only on systems you own or have **written permission** to test. The author is not
-responsible for misuse. No exploit code is provided in this repository.
+responsible for misuse.
 
 ---
 

@@ -42,14 +42,38 @@ CNA 按「根因」立 CVE，不会为「多个洞串起来」再发一个总 CV
 
 复现本文链条时请保留这层区分——把前提写大了，是这类文章最容易翻车的地方。
 
+## 脚本用法
+
+需要已经起好 SuiteCRM **8.10.2** Docker Lab（默认 `http://localhost:8104`），本机有
+`docker` / `curl` / `python3` / `zip`。
+
+```bash
+git clone https://github.com/Zer0Breach/suitecrm8-chained-rce-writeup.git
+cd suitecrm8-chained-rce-writeup
+chmod +x scripts/*.sh
+
+./scripts/demo-all-chains.sh        # 全部跑一遍
+
+./scripts/step-1-privesc.sh         # 低权 → is_admin，打印新账号口令
+./scripts/step-2-install.sh         # 管理员 Module Loader 装包
+./scripts/step-3-unauth-trigger.sh  # 无 Cookie 请求 → 命令回显
+./scripts/chain-a-scheduler.sh      # 调度器变体（需模块已装）
+```
+
+配置全部走环境变量（见 `scripts/lib.sh`）：`SUITECRM_BASE`、`SUITECRM_CONTAINER`、
+`MARIA_CONTAINER`、`DB_NAME`/`DB_USER`/`DB_PASS`、`LOW_USER`/`LOW_PASS`。
+表里的默认值是**实验室 compose 的默认值**，不是生产凭据。
+
+**注意：** `step-1-privesc.sh` 末尾用数据库侧辅助脚本给新管理员设密，脚本内已注释标明这是
+**Lab 专用**——真实远程攻击者没有这一步，它只是为了让演示能继续往下走。
+
 ## 披露节奏
 
 | 日期 | 事件 |
 |------|------|
 | 2026-12-08 | 各单点已分别报送 CNA（VulnCheck），tracking id 不公开 |
-| 2026-12-10 | 发布本文（**无利用代码**），供防守方建立认知 |
+| 2026-12-10 | 发布本文 + `scripts/` 与 `payloads/` Lab 复现材料 |
 | 待定 | 厂商修复 / CVE 分配 |
-| 修复后 | 在本仓库补 Lab 复现脚本 |
 
 **不公开 CNA tracking id**，避免报送身份与本仓库署名错位。
 
