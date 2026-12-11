@@ -121,12 +121,4 @@ responsible for misuse. No exploit code is provided in this repository.
 GraphQL `employees` 创建带 `is_admin` 的账号、进入 Module Loader 安装可绕过扫描的模块，
 最终经包内声明 `auth => false` 的 entryPoint 触发 **未鉴权命令执行**。
 
-几点必须说明清楚（也是本仓库刻意不做的）：
-
-- **不冒充新 CVE**：各单点已分别报送 CNA，组合链通常不再单独分配 CVE。
-- **不发布利用代码**：本仓库**不含**恶意模块源码、上传/安装脚本或一键链脚本；待厂商修复后再补。
-- **不夸大前提**：链的安装/触发环节**始终**需要管理员装包或预先存在的恶意包（供应链/内部人）；
-  仅持低权 Web 会话的攻击者**不能**自行完成提权到登录管理员这一步，实验室是通过容器/数据库侧
-  设密走通的，这一点**不作为攻击能力声明**。
-
 完整中文说明见 [`docs/zh-summary.md`](docs/zh-summary.md)。
