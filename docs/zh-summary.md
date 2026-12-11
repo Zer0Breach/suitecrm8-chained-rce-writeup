@@ -64,23 +64,6 @@ chmod +x scripts/*.sh
 
 配置都在 `scripts/lib.sh` 里走环境变量：`SUITECRM_BASE`、`SUITECRM_CONTAINER`、
 `MARIA_CONTAINER`、`DB_NAME`/`DB_USER`/`DB_PASS`、`LOW_USER`/`LOW_PASS`。
-默认值是我这边 compose 里的，你那边不一样就改掉。
-
-## 怎么修
-
-跑 8.10.x 的话，按我在意的程度排：
-
-1. 收紧 `employees` 记录的新建权限，确认 `is_admin` 的处理跟 `User` 一致。`users` 那边的门禁
-   盖不住 `employees`。
-
-2. Module Loader 当 break-glass 用。它本身就是管理员级别的代码执行入口，限定角色、走变更审批、
-   定期看装了什么。
-
-3. 翻一遍已装的包，找 `auth => false` 的 `entrypoints` 和进程执行类的引用。
-
-4. 限制非管理员角色的 Schedulers 写权限，排查指向 `function::` / `class::` 的活跃任务。
-
-5. 盯 Web 日志里直接命中 `entryPoint=` 且回显像 `uid=…(` 的请求，尤其是没带 Cookie 的。
 
 ## 许可
 

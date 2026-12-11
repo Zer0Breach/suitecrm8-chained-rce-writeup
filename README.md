@@ -96,29 +96,6 @@ Everything is driven by environment variables declared in `scripts/lib.sh`:
 | `NEW_USER` / `NEW_PASS` | generated per run |
 | `PAYLOAD_DIR` | `payloads/cvelabmod_rce_unauth` |
 
-Those defaults come from my compose file. Change them if yours differ.
-
-## Fixing it
-
-On 8.10.x, roughly in order of how much it would worry me:
-
-1. Lock down who can create `employees` records, and make sure `is_admin` on
-   create is handled the way `User` handles it. The `users` module guardrail does
-   not cover the `employees` path.
-
-2. Treat Module Loader as break-glass. It is an admin-level code execution
-   primitive by design. Restrict it to a named role, put it behind change
-   control, and review what is installed.
-
-3. Go through installed packages for `entrypoints` with `auth => false` and for
-   references to process execution classes.
-
-4. Restrict Schedulers write access for non-admin roles. Look at active jobs
-   pointing at `function::` or `class::` targets.
-
-5. Watch web logs for direct `entryPoint=` requests coming back with something
-   like `uid=…(` in the body, especially with no session cookie.
-
 ## Legal
 
 Only run this against systems you own or have written permission to test.
