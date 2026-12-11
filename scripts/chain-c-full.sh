@@ -2,8 +2,8 @@
 # Full chain C: priv-esc (step 1) -> Module Loader install (step 2) -> unauthenticated RCE (step 3).
 #
 # Precondition: lab running at $SUITECRM_BASE with low-priv account $LOW_USER.
-# NOTE: step 1 uses a DB-side password helper (lab-only) to let the demo log in
-# as the freshly created admin. That is NOT an attacker capability; see README.
+# Step 1 sets the new admin's password over the DB connection so that step 2
+# can log in as it.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"

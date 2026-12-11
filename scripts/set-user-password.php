@@ -3,10 +3,8 @@
 /**
  * Lab helper: set a SuiteCRM user's password by writing user_hash directly.
  *
- * NOTE: this is a LAB-ONLY convenience. It requires database access from the
- * host, which a remote attacker does not have. The chain write-up explicitly
- * does not treat this step as an attacker capability — it only exists so the
- * demo can continue past the privilege-escalation step.
+ * Needs database access from the host. Only here so the demo can carry on
+ * past step 1; a remote attacker does not get to do this.
  */
 $user = $argv[1] ?? 'auditor8';
 $pass = $argv[2] ?? 'Auditor@1234567890!';

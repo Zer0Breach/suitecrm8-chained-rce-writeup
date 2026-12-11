@@ -4,8 +4,8 @@
 # Precondition: a valid low-privilege account (default `auditor8`).
 # Result: a new row in `users` with is_admin=1, verified against the database.
 #
-# After this script the new admin has NO known password unless you run the
-# lab helper below (which needs DB access — not an attacker capability).
+# The new admin has no usable password at this point. The helper at the bottom
+# sets one over the DB connection so the next step can log in.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -45,8 +45,7 @@ IS_ADMIN=$(maria "SELECT is_admin FROM users WHERE user_name='$NEW_USER' AND del
 echo "db is_admin=$IS_ADMIN user=$NEW_USER"
 [ "$IS_ADMIN" = "1" ] || { echo "FAIL: expected is_admin=1"; exit 1; }
 
-# --- LAB-ONLY: give the new admin a known password via DB-side helper ------
-# A remote attacker cannot do this. It exists only so the demo can continue.
+# --- set the password over the DB connection so step 2 can log in ---------
 docker compose -f "$LAB_COMPOSE" cp "$REPO_ROOT/scripts/set-user-password.php" \
   suitecrm:/tmp/set-user-password.php >/dev/null
 docker compose -f "$LAB_COMPOSE" exec -T suitecrm php /tmp/set-user-password.php \

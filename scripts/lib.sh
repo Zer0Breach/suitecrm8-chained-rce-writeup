@@ -10,7 +10,7 @@ export REPO_ROOT
 # --- target ---------------------------------------------------------------
 export SUITECRM_BASE="${SUITECRM_BASE:-http://localhost:8104}"
 
-# --- containers (match cve-lab/suitecrm8 docker-compose defaults) ---------
+# --- containers (defaults from my lab compose) ----------------------------
 export SUITECRM_CONTAINER="${SUITECRM_CONTAINER:-suitecrm8-suitecrm-1}"
 export MARIA_CONTAINER="${MARIA_CONTAINER:-suitecrm8-mariadb-1}"
 
@@ -28,8 +28,8 @@ export ADMIN_PASS="${ADMIN_PASS:-Admin@1234567890!}"
 # --- payload / artifacts --------------------------------------------------
 export PAYLOAD_DIR="${PAYLOAD_DIR:-$REPO_ROOT/payloads/cvelabmod_rce_unauth}"
 
-# Optional: path to the lab docker-compose.yml, only needed by helpers that
-# use `docker compose cp`. Falls back to sibling of the parent lab directory.
+# Path to the lab docker-compose.yml, used by the helpers that call
+# `docker compose cp`. Defaults to the directory above this repo.
 export LAB_COMPOSE="${LAB_COMPOSE:-$(dirname "$REPO_ROOT")/docker-compose.yml}"
 
 # Helper: run a SQL statement against the lab database.
