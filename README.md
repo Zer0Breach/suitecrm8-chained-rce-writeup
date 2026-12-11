@@ -1,113 +1,99 @@
 # SuiteCRM 8.10.2 — Chained Impact: Low-Privilege to Unauthenticated RCE
 
-**Author:** Zer0Breach
-**Tested:** SuiteCRM **8.10.2** (official Docker lab, unmodified core)
-**Status:** Coordinated disclosure in progress — **no public CVE yet, no vendor patch yet.**
-**Purpose:** Lab reproduction of a **composite** attack path, with scripts.
+Author: Zer0Breach
+Tested: SuiteCRM 8.10.2, official Docker lab, unmodified core
 
 ---
 
-## Read this first (scope and honesty note)
+I spent a few days pulling apart SuiteCRM 8.10.2 and ended up with a path that
+starts from a plain low-privilege account and finishes at an unauthenticated
+HTTP request executing commands as `www-data`. Nothing here is a single
+vulnerability. It is four things that are individually unremarkable and become
+interesting when you stack them in the right order.
 
-This document describes **how several independently-reported weaknesses combine** into a
-high-impact path. It ships a **self-contained lab harness** so the chain can be reproduced
-and verified:
+The repo has the lab scripts I used so you can reproduce the whole thing.
 
-- `scripts/` — the individual steps plus a full-chain driver
-- `payloads/` — the lab module used to demonstrate the scanner gap
+## The path
 
-Everything here is scoped to a **local Docker lab**. The scripts assume you already run the
-SuiteCRM 8.10.2 image and have container/DB access on that host — which is exactly the
-privilege level a real remote attacker does **not** have. See
-[What is *actually* proven](#what-is-actually-proven-and-what-is-not) before quoting any of it
-as an attack capability.
+1. `saveRecord` over GraphQL against the `employees` module. The `Employee`
+   save path never got the hardening that `User` got in this release, so the
+   `is_admin` flag you pass on create sticks. Any account with a valid session
+   can do this. You end up with a new row in `users` where `is_admin = 1`.
 
-Do not run this against anything you do not own.
+2. That new admin has to clear the first-login wizard (`SaveUserWizard`). Until
+   that happens the Administration area stays closed. After it, Module Loader
+   is reachable.
 
-## Why this write-up exists
+3. Module Loader runs packages through `ModuleScanner`, which blacklists a
+   stack of dangerous functions — `exec`, `shell_exec`, `file_put_contents` and
+   so on. It does not blacklist `Symfony\Component\Process`, which is already
+   sitting in vendor because SuiteCRM uses it. A package built around `Process`
+   scans clean and commits.
 
-The individual root causes were reported **separately** to a CNA (VulnCheck) in December 2026.
-Under normal CNA policy, a **chain of several issues does not receive its own CVE** — each root
-cause is tracked, not the composition.
+4. The package registers an `entryPoint` and declares it with `auth => false`.
+   The entry-point registry takes that flag at face value. Send the request
+   with no cookie at all and you get command output back.
 
-But the composition is exactly what defenders need to reason about. A CRM that "only" has a
-privilege-escalation bug, "only" has a module-scanner gap, and "only" has a legacy admin surface
-can, when stacked, hand an attacker **unauthenticated OS command execution**.
+The last variant worth mentioning: the same installed package also exports a
+function the Schedulers subsystem can call. A low-privilege user who can create
+an active scheduler job gets that function executed by cron as `www-data`. No
+`auth => false` needed, but the package has to be installed first.
 
-This repository documents that **composite story**. It is **not** a duplicate vulnerability
-submission, and it does **not** claim a new CVE for the chain.
+## What actually works and what doesn't
 
-## The chain at a glance
+Worth being precise about, because this is where chain write-ups usually drift.
 
-| # | Step | Root-cause class | Precondition | Result |
-|---|------|------------------|--------------|--------|
-| 1 | GraphQL `saveRecord` on the **`employees`** module | Authorization gap — the `Employee` save path is not hardened the way `User` is in 8.10.2 | Any authenticated low-privilege account | A new row in `users` **with `is_admin = 1`** |
-| 2 | Legacy **SaveUserWizard** | First-login wizard is reachable by the freshly created admin | Step 1 | Admin surfaces (**Module Loader**) become reachable |
-| 3 | Module Loader + `ModuleScanner` | Scanner blacklist does not cover `Symfony\Component\Process` (already vendored) | Step 2 (admin) **or** any admin | A scanner-clean package is installed and **committed** |
-| 4 | Package-declared `entryPoint` with `auth => false` | Entry-point registry trusts the package's `auth` flag | Step 3 | **Unauthenticated** HTTP request executes OS commands as `www-data` |
+Things I confirmed on the lab:
 
-Steps 1–2 are the **privilege escalation**; steps 3–4 are the **code delivery and trigger**.
-Neither half is new on its own — the point is that **they compose with no admin password**.
+- GraphQL create on `employees` lands `is_admin = 1` in the database. The same
+  call against `users` comes back "Not authorized". The gap is specific to
+  `Employee`.
+- A package using `Process` produces zero findings from `scanPackage`.
+  `shell_exec` in the same spot is flagged immediately.
+- After the install commits, an `entryPoint` declared `auth => false` returns
+  command output with no session cookie.
 
-### Variant: scheduler instead of internet-facing entry point
+Things I did not get working, and am not going to pretend I did:
 
-The same installed package can also expose a callable used by the **Schedulers** subsystem. A
-low-privilege user able to create an active scheduler job can cause that callable to run under
-cron as `www-data`. This variant does **not** require the `auth => false` entry point, but it does
-require the package to already be installed.
+- There is no version of this that needs no precondition at all. Step 3 always
+  requires an admin to install something, or a malicious package that is
+  already there from a supply chain compromise or an insider. If you have
+  neither, the chain stops.
+- Step 1 gives you an admin *account*, not an admin *session*. GraphQL does
+  not let you set a password on create, and I never found a remote way to take
+  that account over. In the lab I set the password from the DB side, which is
+  not something an attacker with a low-priv web session can do. So what this
+  actually buys you is "an admin account now exists that the attacker
+  influenced", not "the attacker is logged in as admin". If you find the
+  missing link here I would genuinely like to hear about it.
 
-## What is *actually* proven, and what is not
+`scripts/step-1-privesc.sh` carries that DB-side password step, commented as
+lab-only. It is there so the demo can keep moving, nothing more.
 
-This is the part most chain write-ups get wrong, so it is stated explicitly:
+## Running it
 
-**Proven in the lab**
+You need the SuiteCRM 8.10.2 Docker lab up at `$SUITECRM_BASE` (default
+`http://localhost:8104`), plus `docker`, `curl`, `python3` and `zip` on the
+host.
 
-- `employees` GraphQL create yields `is_admin = 1` in the database (precondition: valid session).
-- The `users` module **rejects** the same operation — the gap is `Employee`-specific.
-- A package whose code uses `Symfony\Component\Process` produces **zero findings** from the
-  module scanner, while `exec`/`shell_exec`/`file_put_contents` are flagged.
-- After a committed install, an `entryPoint` declared with `auth => false` returns command
-  output **with no session cookie**.
-
-**NOT proven / explicitly out of scope**
-
-- **No "zero-precondition" unauthenticated RCE.** Steps 3–4 always require either an admin
-  install action or a pre-installed malicious package (supply chain / insider).
-- **The privilege-escalation step does not hand the attacker a usable admin session by itself.**
-  The lab harness completes the login by setting a password **from the container/DB side**. An
-  attacker holding only a low-privilege web session does **not** get that capability. Treat
-  steps 1→2 as "an admin account now exists that the attacker influenced", **not** as
-  "the attacker is logged in as admin". A fully remote 1→2 completion path was **not** verified
-  and is **not claimed** here.
-- No claim about whether a default install is exploitable without any of the above.
-
-Anyone repeating this chain in a report should keep that distinction; overstating it is how
-chain write-ups lose credibility.
-
-`scripts/step-1-privesc.sh` ends with a comment marking the DB-side password helper as
-**lab-only** — it is there to keep the demo moving, not to model an attacker step.
-
-## Lab usage
-
-Requires the SuiteCRM **8.10.2** Docker lab reachable at `$SUITECRM_BASE`
-(default `http://localhost:8104`), plus `docker`, `curl`, `python3` and `zip` on the host.
-
-```bash
+```
 git clone https://github.com/Zer0Breach/suitecrm8-chained-rce-writeup.git
 cd suitecrm8-chained-rce-writeup
 chmod +x scripts/*.sh
 
-# everything, in order
 ./scripts/demo-all-chains.sh
-
-# or step by step
-./scripts/step-1-privesc.sh        # low-priv -> is_admin (prints new credentials)
-./scripts/step-2-install.sh        # admin Module Loader commit
-./scripts/step-3-unauth-trigger.sh # no-cookie request -> command output
-./scripts/chain-a-scheduler.sh     # low-priv scheduler variant (module must be installed)
 ```
 
-All settings are environment variables, overridable in `scripts/lib.sh`:
+Or one step at a time:
+
+```
+./scripts/step-1-privesc.sh         # low-priv -> is_admin, prints the new credentials
+./scripts/step-2-install.sh         # admin Module Loader commit
+./scripts/step-3-unauth-trigger.sh  # no-cookie request, expect command output
+./scripts/chain-a-scheduler.sh      # scheduler variant, needs the module installed
+```
+
+Everything is driven by environment variables declared in `scripts/lib.sh`:
 
 | Variable | Default |
 |----------|---------|
@@ -119,48 +105,45 @@ All settings are environment variables, overridable in `scripts/lib.sh`:
 | `NEW_USER` / `NEW_PASS` | generated per run |
 | `PAYLOAD_DIR` | `payloads/cvelabmod_rce_unauth` |
 
-These are the defaults of the **lab compose file**, not production credentials. Set your own
-via environment if your lab differs.
+The defaults are the ones from my compose file. Change them if yours differ.
 
-## Disclosure timeline
+## Fixing it
 
-| Date | Event |
-|------|-------|
-| 2026-12-08 | Individual root causes reported to the CNA (VulnCheck); tracking IDs held privately |
-| 2026-12-10 | This write-up published, including the lab harness in `scripts/` and `payloads/` |
-| *pending* | Vendor fix / CVE assignment |
+If you run 8.10.x, in rough order of how much I would care:
 
-The CNA tracking identifiers are intentionally **not** published here, to avoid attribution
-mismatches between the report and this repository.
+1. Lock down who can create `employees` records, and make sure `is_admin` on
+   create is handled the same way `User` handles it. Do not assume the `users`
+   module guardrail covers the `employees` path — it does not.
 
-**Correction / takedown requests:** open an issue on this repository.
+2. Treat Module Loader as break-glass. It is an admin-only code execution
+   primitive by design. Restrict it to a named role, put it behind change
+   control, and actually review what is installed.
 
-## Defensive guidance
+3. Go through installed packages looking for `entrypoints` with `auth => false`
+   and for process execution classes. Assume the scanner will not catch the
+   latter.
 
-Prioritized for operators on 8.10.x:
+4. Restrict Schedulers write access for non-admin roles. Check active jobs
+   pointing at `function::` or `class::` targets.
 
-1. **Restrict who can create `employees` records.** Do not rely on the `users` module
-   guardrail alone — verify the `employees` path enforces the same `is_admin` handling on create.
-2. **Treat Module Loader as break-glass.** It is an admin-only code-execution primitive by
-   design; restrict it to a named role, require change control, and review installed packages.
-3. **Audit installed packages for `entrypoints` with `auth => false`** and for references to
-   process-execution classes. Assume the scanner will not catch process APIs.
-4. **Restrict Schedulers write access** for non-admin roles, and review active jobs referencing
-   `function::` or `class::` targets.
-5. **Monitor** web-server access logs for direct `entryPoint=` hits that return command-like
-   output (e.g. `uid=…(`), especially with no session cookie.
+5. Watch web logs for direct `entryPoint=` requests that come back with
+   something like `uid=…(` in the body, especially with no session cookie.
 
 ## Legal
 
-Use only on systems you own or have **written permission** to test. The author is not
-responsible for misuse.
+Only run this against systems you own or have written permission to test.
 
 ---
 
 ## 中文摘要
 
-本仓库说明 SuiteCRM 8.10.2 上 **多个已分别报送的弱点串联** 后的组合影响：低权用户通过
-GraphQL `employees` 创建带 `is_admin` 的账号、进入 Module Loader 安装可绕过扫描的模块，
-最终经包内声明 `auth => false` 的 entryPoint 触发 **未鉴权命令执行**。
+这几天把 SuiteCRM 8.10.2 拆了一遍，拼出一条从普通低权账号走到无鉴权命令执行的路径。
+单独看每一步都不算严重，串起来才有意思：GraphQL 打 `employees` 能带出 `is_admin`，
+新管理员过一遍首登向导就能进 Module Loader，装的包里用 `Symfony\Component\Process`
+不会被扫描器拦，装完再挂一个 `auth => false` 的 entryPoint，不带 Cookie 直接就能执行命令。
 
-完整中文说明见 [`docs/zh-summary.md`](docs/zh-summary.md)。
+有一点说清楚：装包这步始终需要管理员操作，或者本来就有恶意包。第 1 步拿到的是管理员
+账号，不是管理员会话，实验室里那个密码是数据库侧写进去的，远程攻击者做不到。别把它当
+成零前提利用。
+
+脚本在 `scripts/`，跑法见上面。完整中文说明见 [`docs/zh-summary.md`](docs/zh-summary.md)。
